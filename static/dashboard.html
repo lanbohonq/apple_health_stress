@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f1923; color: #c9d1d9; padding: 24px; }
+.header { margin-bottom: 20px; }
+.header h1 { font-size: 22px; font-weight: 600; color: #e6edf3; }
+.header .sub { font-size: 13px; color: #8b949e; margin-top: 4px; }
+.grid { display: grid; gap: 16px; }
+.row-cards { grid-template-columns: 260px 200px 1fr; }
+.row1 { grid-template-columns: 1fr; }
+.card { background: #161b22; border: 1px solid #21262d; border-radius: 8px; padding: 16px; }
+.card-title { font-size: 13px; color: #8b949e; margin-bottom: 10px; font-weight: 500; }
+.chart { width: 100%; }
+
+.stress-value { font-size: 64px; font-weight: 700; line-height: 1; }
+.hr-value { font-size: 56px; font-weight: 700; line-height: 1; }
+.stress-label { font-size: 14px; color: #8b949e; margin-top: 4px; }
+.metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 16px; }
+.metric { background: #0d1117; border-radius: 6px; padding: 10px; }
+.metric .value { font-size: 18px; font-weight: 600; }
+.metric .label { font-size: 11px; color: #8b949e; margin-top: 2px; }
+
+.stress-low { color: #3fb950; }
+.stress-mid { color: #d29922; }
+.stress-high { color: #f85149; }
+.hr-color { color: #f0883e; }
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>Apple Watch 健康数据分析</h1>
+  <div class="sub">基于 Apple Watch 数据 · 30 天滚动基线</div>
+</div>
+
+<div class="grid row-cards">
+  <div class="card">
+    <div class="card-title">当前压力指数</div>
+    <div style="text-align:center;">
+      <div class="stress-value" id="sv">--</div>
+      <div class="stress-label" id="slabel">加载中...</div>
+    </div>
+    <div class="metrics">
+      <div class="metric"><div class="value" id="m-hrv">--</div><div class="label">HRV (ms)</div></div>
+      <div class="metric"><div class="value" id="m-z">--</div><div class="label">Z-Score</div></div>
+      <div class="metric"><div class="value" id="m-base">--</div><div class="label">基线均值</div></div>
+      <div class="metric"><div class="value" id="m-trend">--</div><div class="label">趋势</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">今日静息心率</div>
+    <div style="text-align:center;">
+      <div class="hr-value hr-color" id="hrv">--</div>
+      <div class="stress-label">bpm</div>
+    </div>
+    <div class="metrics">
+      <div class="metric"><div class="value" id="hr-min">--</div><div class="label">最低</div></div>
+      <div class="metric"><div class="value" id="hr-max">--</div><div class="label">最高</div></div>
+      <div class="metric"><div class="value" id="hr-avg">--</div><div class="label">平均</div></div>
+      <div class="metric"><div class="value" id="hr-trend">--</div><div class="label">静息趋势</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">近 14 天压力趋势 + 静息心率</div>
+    <div class="chart" id="chart-daily" style="height:260px;"></div>
+  </div>
+</div>
+
+<div class="grid row1" style="margin-top:16px;">
+  <div class="card">
+    <div class="card-title">逐小时压力热力图 — 近 7 天</div>
+    <div class="chart" id="chart-heatmap" style="height:200px;"></div>
+  </div>
+</div>
+
+<div class="grid row1" style="margin-top:16px;">
+  <div class="card">
+    <div class="card-title">日内节律对比</div>
+    <div class="chart" id="chart-circadian" style="height:280px;"></div>
+  </div>
+</div>
+
+<div class="grid row1" style="margin-top:16px;">
+  <div class="card">
+    <div class="card-title">今日逐分钟心率曲线</div>
+    <div class="chart" id="chart-today-hr" style="height:220px;"></div>
+  </div>
+</div>
+
+<script src="dashboard_data.js"></script>
+<script>
+const D = window.DASHBOARD_DATA;
+if (!D) document.body.innerHTML = '<p style="color:red;padding:40px;">Error: dashboard_data.js not found. Run <code>python main.py --dashboard</code> first.</p>';
+
+function stressColor(v) {
+  if (v == null) return '#30363d';
+  if (v < 30) return '#3fb950';
+  if (v < 50) return '#56d364';
+  if (v < 65) return '#d29922';
+  if (v < 80) return '#db6d28';
+  return '#f85149';
+}
+function stressLabel(v) {
+  if (v == null) return '无数据';
+  if (v < 30) return '低压力';
+  if (v < 50) return '较低';
+  if (v < 65) return '中等';
+  if (v < 80) return '较高';
+  return '高压力';
+}
+function baseTooltip() {
+  return { backgroundColor: '#161b22', borderColor: '#30363d', textStyle: { color: '#c9d1d9', fontSize: 12 } };
+}
+
+// ── Stress card ──
+(function() {
+  var s = D.summary;
+  document.getElementById('sv').textContent = s.stress;
+  document.getElementById('sv').className = 'stress-value ' + stressColor(s.stress);
+  document.getElementById('slabel').textContent = stressLabel(s.stress) + ' · ' + s.date;
+  document.getElementById('m-hrv').textContent = s.hrv + ' ms';
+  document.getElementById('m-z').textContent = s.z_score;
+  document.getElementById('m-base').textContent = D.baseline.mean + ' ± ' + D.baseline.std;
+  document.getElementById('m-trend').textContent = s.trend;
+})();
+
+// ── HR card ──
+(function() {
+  var h = D.heart_rate.summary;
+  if (!h.resting_hr) return;
+  document.getElementById('hrv').textContent = h.resting_hr;
+  document.getElementById('hr-min').textContent = h.min_hr;
+  document.getElementById('hr-max').textContent = h.max_hr;
+  document.getElementById('hr-avg').textContent = h.avg_hr;
+  var dr = D.heart_rate.daily;
+  if (dr.length >= 6) {
+    var recent = dr.slice(-3).reduce(function(a,d){return a+d.resting_hr;},0)/3;
+    var prior = dr.slice(-6,-3).reduce(function(a,d){return a+d.resting_hr;},0)/3;
+    var diff = recent - prior;
+    document.getElementById('hr-trend').textContent = diff > 2 ? '上升 ↑' : diff < -2 ? '下降 ↓' : '平稳 →';
+    document.getElementById('hr-trend').style.color = diff > 2 ? '#f85149' : diff < -2 ? '#3fb950' : '#8b949e';
+  }
+})();
+
+// ── Daily trend (dual-Y: stress + resting HR) ──
+(function() {
+  var days = D.daily.slice(-14);
+  var hrMap = {};
+  D.heart_rate.daily.forEach(function(d) { hrMap[d.date] = d.resting_hr; });
+
+  var chart = echarts.init(document.getElementById('chart-daily'));
+  chart.setOption({
+    tooltip: { trigger: 'axis', ...baseTooltip(),
+      formatter: function(params) {
+        var i = params[0].dataIndex, d = days[i], resting = hrMap[d.date] || '--';
+        return d.date + '<br/>压力: <b>' + d.stress + '</b> · HRV: ' + d.hrv + 'ms<br/>静息心率: <b>' + resting + '</b> bpm';
+      }
+    },
+    legend: { data: ['压力','静息心率'], textStyle: { color:'#8b949e',fontSize:11 }, top:0 },
+    grid: { left:50, right:62, top:28, bottom:32 },
+    xAxis: { type:'category', data: days.map(function(d){return d.date.slice(5)}), axisLine:{lineStyle:{color:'#30363d'}}, axisLabel:{color:'#8b949e',fontSize:10} },
+    yAxis: [
+      { type:'value',min:0,max:100, axisLabel:{color:'#8b949e',fontSize:10}, splitLine:{lineStyle:{color:'#21262d'}}, name:'压力', nameTextStyle:{color:'#8b949e',fontSize:10} },
+      { type:'value',min:50,max:110, interval:20, axisLabel:{color:'#8b949e',fontSize:10}, splitLine:{show:false}, name:'bpm', nameTextStyle:{color:'#f0883e',fontSize:10} }
+    ],
+    series: [
+      { name:'压力',type:'line',yAxisIndex:0, data: days.map(function(d){return d.stress}), smooth:true,symbol:'circle',symbolSize:4,
+        lineStyle:{color:'#58a6ff',width:2}, itemStyle:{color:'#58a6ff'},
+        areaStyle:{color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(88,166,255,0.2)'},{offset:1,color:'rgba(88,166,255,0.02)'}])},
+        markLine:{silent:true,symbol:'none',data:[{yAxis:50,label:{formatter:'50',color:'#8b949e',fontSize:10},lineStyle:{color:'#30363d',type:'dashed'}}]}
+      },
+      { name:'静息心率',type:'line',yAxisIndex:1, data: days.map(function(d){return hrMap[d.date]||null}), smooth:true,symbol:'diamond',symbolSize:5,
+        lineStyle:{color:'#f0883e',width:2}, itemStyle:{color:'#f0883e'} }
+    ]
+  });
+  window.addEventListener('resize', function() { chart.resize(); });
+})();
+
+// ── Heatmap ──
+(function() {
+  var last7 = D.daily.slice(-7).map(function(x){return x.date});
+  var recent = D.readings.filter(function(r){return last7.indexOf(r.date)>=0});
+  var dayLabels = [];
+  recent.forEach(function(r){var d=r.date.slice(5);if(dayLabels.indexOf(d)<0)dayLabels.push(d)});
+  dayLabels.sort();
+  var data = [];
+  recent.forEach(function(r){
+    var idx = dayLabels.indexOf(r.date.slice(5));
+    if(idx>=0) data.push([r.hour, idx, r.stress]);
+  });
+
+  var chart = echarts.init(document.getElementById('chart-heatmap'));
+  chart.setOption({
+    tooltip: { ...baseTooltip(), formatter: function(p){return p.value[0]+':00 · 压力: <b>'+p.value[2]+'</b>'} },
+    grid: { left:50, right:40, top:6, bottom:26 },
+    xAxis: { type:'category',data: (function(){var a=[];for(var i=0;i<24;i++)a.push(i);return a})(), axisLabel:{color:'#8b949e',fontSize:10,formatter:function(v){return v+'h'}}, axisLine:{lineStyle:{color:'#30363d'}}, splitArea:{show:true,areaStyle:{color:['rgba(255,255,255,0.02)','transparent']}} },
+    yAxis: { type:'category',data:dayLabels, axisLabel:{color:'#8b949e',fontSize:10}, axisLine:{lineStyle:{color:'#30363d'}} },
+    visualMap: { min:0,max:100,calculable:true,orient:'vertical',right:0,top:'center',itemHeight:160,textStyle:{color:'#8b949e',fontSize:10},inRange:{color:['#3fb950','#56d364','#d29922','#db6d28','#f85149']} },
+    series: [{ type:'heatmap',data:data,label:{show:false},emphasis:{itemStyle:{shadowBlur:8}} }]
+  });
+  window.addEventListener('resize', function() { chart.resize(); });
+})();
+
+// ── Circadian dual-Y (stress + HR median) ──
+(function() {
+  var chart = echarts.init(document.getElementById('chart-circadian'));
+  var hours = [];
+  for(var i=0;i<24;i++) hours.push(i+':00');
+  var sAvg = D.circadian.map(function(c){return c.avg_stress});
+  var sUpper = D.circadian.map(function(c){return c.avg_stress!=null ? Math.min(100,c.avg_stress+c.std_stress) : null});
+  var sLower = D.circadian.map(function(c){return c.avg_stress!=null ? Math.max(0,c.avg_stress-c.std_stress) : null});
+  var hrMedian = D.heart_rate.circadian.map(function(c){return c.median_hr});
+
+  chart.setOption({
+    tooltip: { trigger:'axis',...baseTooltip(),
+      formatter: function(params) {
+        var h = params[0].dataIndex, sc = D.circadian[h], hc = D.heart_rate.circadian[h], s=h+':00<br/>';
+        if(sc.avg_stress!=null) s+='压力: <b>'+sc.avg_stress+'</b> ±'+sc.std_stress+' (n='+sc.count+')<br/>';
+        if(hc.median_hr!=null) s+='心率中位: <b>'+hc.median_hr+'</b> bpm (n='+hc.count+')';
+        return s;
+      }
+    },
+    legend: { data:['压力(±1σ)','心率中位'], textStyle:{color:'#8b949e',fontSize:11}, top:0 },
+    grid: { left:50, right:62, top:30, bottom:28 },
+    xAxis: { type:'category',data:hours, axisLabel:{color:'#8b949e',fontSize:10}, axisLine:{lineStyle:{color:'#30363d'}} },
+    yAxis: [
+      { type:'value',min:0,max:100, axisLabel:{color:'#8b949e',fontSize:10}, splitLine:{lineStyle:{color:'#21262d'}}, name:'压力', nameTextStyle:{color:'#8b949e',fontSize:10} },
+      { type:'value',min:50,max:140, interval:30, axisLabel:{color:'#8b949e',fontSize:10}, splitLine:{show:false}, name:'bpm', nameTextStyle:{color:'#f0883e',fontSize:10} }
+    ],
+    series: [
+      { name:'压力(±1σ)',type:'line',data:sUpper,lineStyle:{opacity:0},itemStyle:{opacity:0},symbol:'none',stack:'band',areaStyle:{color:'rgba(88,166,255,0.08)'} },
+      { type:'line',data:sLower,lineStyle:{opacity:0},itemStyle:{opacity:0},symbol:'none',stack:'band',areaStyle:{color:'transparent'} },
+      { name:'压力(±1σ)',type:'line',yAxisIndex:0, data:sAvg,smooth:true,symbol:'circle',symbolSize:4, lineStyle:{color:'#58a6ff',width:2},itemStyle:{color:'#58a6ff'},connectNulls:false },
+      { name:'心率中位',type:'line',yAxisIndex:1, data:hrMedian,smooth:true,symbol:'diamond',symbolSize:5, lineStyle:{color:'#f0883e',width:2.5},itemStyle:{color:'#f0883e'},connectNulls:false }
+    ]
+  });
+  window.addEventListener('resize', function() { chart.resize(); });
+})();
+
+// ── Today minute HR curve ──
+(function() {
+  var chart = echarts.init(document.getElementById('chart-today-hr'));
+  var mins = D.heart_rate.today_minutes;
+  if (!mins.length) {
+    document.getElementById('chart-today-hr').style.height = '40px';
+    document.getElementById('chart-today-hr').innerHTML = '<p style="color:#8b949e;text-align:center;padding:10px;">今日暂无心率数据</p>';
+    return;
+  }
+  chart.setOption({
+    tooltip: { trigger:'axis',...baseTooltip(), formatter:function(p){return p[0].axisValue+'<br/>心率: <b>'+p[0].value+' bpm</b>'} },
+    grid: { left:44, right:16, top:8, bottom:28 },
+    xAxis: { type:'category',data:mins.map(function(m){return m.time}), axisLabel:{color:'#8b949e',fontSize:10,interval:Math.floor(mins.length/8)}, axisLine:{lineStyle:{color:'#30363d'}} },
+    yAxis: { type:'value', axisLabel:{color:'#8b949e',fontSize:10}, splitLine:{lineStyle:{color:'#21262d'}} },
+    series: [{
+      type:'line', data:mins.map(function(m){return m.hr}), smooth:true,symbol:'none',
+      lineStyle:{color:'#f0883e',width:2},
+      areaStyle:{color:new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(240,136,62,0.25)'},{offset:1,color:'rgba(240,136,62,0.02)'}])},
+      markLine:{silent:true,symbol:'none',
+        data:[{yAxis: D.heart_rate.summary.resting_hr||0, label:{formatter:'静息 '+(D.heart_rate.summary.resting_hr||''),color:'#f0883e',fontSize:10}, lineStyle:{color:'#f0883e',type:'dashed',width:1}}]},
+    }]
+  });
+  window.addEventListener('resize', function() { chart.resize(); });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+# IDE
+.idea/
+
+# Python
+__pycache__/
+
+# Apple Health export (contains personal health data)
+data/export.xml
+
+# Generated output (contains derived personal health data)
+output/dashboard.html
+output/dashboard_data.json
+output/dashboard_data.js
+output/stress.json
